@@ -56,13 +56,67 @@ public class SystemRegistrationGenerator : IIncrementalGenerator
 
         foreach (var method in methods)
         {
-            var parameters = method
-                .Parameters.Select((p, i) => ParseSystem(p, i))
-                .Where(p => p is not null)
-                .ToList()!;
+            Location methodLocation = method.Locations.FirstOrDefault() ?? Location.None;
 
-            if (parameters.Count == 0)
+            if (!method.IsStatic)
+            {
+                context.ReportDiagnostic(
+                    Diagnostic.Create(TECSDiagnostics.SystemMustBeStatic, methodLocation, method.Name)
+                );
                 continue;
+            }
+
+            if (!method.ReturnsVoid)
+            {
+                context.ReportDiagnostic(
+                    Diagnostic.Create(
+                        TECSDiagnostics.SystemMustReturnVoid,
+                        methodLocation,
+                        method.Name,
+                        method.ReturnType.ToDisplayString()
+                    )
+                );
+                continue;
+            }
+            var parameters = new List<SystemParam>();
+            bool allParametersSupported = true;
+
+            for (int i = 0; i < method.Parameters.Length; i++)
+            {
+                var parameter = method.Parameters[i];
+                var parsed = ParseSystem(parameter, i);
+
+                if(parsed is null)
+                {
+                    context.ReportDiagnostic(
+                        Diagnostic.Create(
+                        TECSDiagnostics.UsupportedParameter,
+                        parameter.Locations.FirstOrDefault() ?? methodLocation,
+                        method.Name,
+                        parameter.Name,
+                        parameter.Type.ToDisplayString()  
+                        )
+                    );
+
+                    allParametersSupported = false;
+                    continue;
+                }
+                parameters.Add(parsed);
+            }
+
+            if (!allParametersSupported)
+            {
+                continue;
+            }
+            
+            if (parameters.Count == 0)
+            {
+                context.ReportDiagnostic(
+                    Diagnostic.Create(TECSDiagnostics.SystemHasNoParameters, methodLocation, method.Name)
+                );
+                continue;
+            }
+
 
             // Generate unique signature identifier based on parameter TYPES (e.g. Query_Pos_Res_Time)
             string uniqueId = string.Join("_", parameters.Select(q => q.TypeSignatureId));
