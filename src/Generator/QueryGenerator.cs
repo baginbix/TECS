@@ -1,5 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.Data.Common;
 using System.Linq;
 using System.Text;
 using Microsoft.CodeAnalysis;
@@ -18,27 +20,26 @@ public class QueryGenerator : IIncrementalGenerator
         string StructName,
         string NamespaceName,
         string entityFieldName,
-        List<QueryField> Fields,
-        List<string> WithTypes,
-        List<string> WithoutTypes,
-        List<string> ChangedTypes,
-        List<QueryField> Optionals
+        EquatableArray<QueryField> Fields,
+        EquatableArray<string> WithTypes,
+        EquatableArray<string> WithoutTypes,
+        EquatableArray<string> ChangedTypes,
+        EquatableArray<QueryField> Optionals
     );
 
     // --- Initialization ---
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
-        var structDeclarations = context
+        var queryModels = context
             .SyntaxProvider.CreateSyntaxProvider(
                 predicate: static (s, _) => IsRefStruct(s),
-                transform: static (ctx, _) => GetStructSemanticModel(ctx)
+                transform: static (ctx, _) => ParseQueryModel(ctx)
             )
-            .Where(static m => m is not null)
-            .Select(static (m, _) => m.Value);
+            .Where(static m => m is not null);
 
-        context.RegisterImplementationSourceOutput(
-            structDeclarations,
-            static (spc, source) => Execute(spc, source)
+        context.RegisterSourceOutput(
+            queryModels,
+            static (spc, model) => Execute(spc, model)
         );
     }
 
@@ -69,38 +70,32 @@ public class QueryGenerator : IIncrementalGenerator
         return symbol.ContainingNamespace.ToDisplayString();
     }
 
-    private static (StructDeclarationSyntax Syntax, string Namespace)? GetStructSemanticModel(
-        GeneratorSyntaxContext ctx
-    )
-    {
-        var structDecl = (StructDeclarationSyntax)ctx.Node;
-        var symbol = ctx.SemanticModel.GetDeclaredSymbol(structDecl) as INamedTypeSymbol;
-
-        if (symbol == null)
-            return null;
-
-        return (structDecl, GetNamespace(symbol));
-    }
-
     // --- Main Execution ---
     private static void Execute(
         SourceProductionContext context,
-        (StructDeclarationSyntax structDecl, string Namespace) data
+        QueryModel model
     )
     {
-        var model = ParseQueryModel(data.structDecl, data.Namespace);
-        if (model == null)
-            return;
-
         string source = GenerateSourceCode(model);
-        context.AddSource($"{model.StructName}Extensions.g.cs", source);
+        string hintPrefix = string.IsNullOrEmpty(model.NamespaceName)
+            ? ""
+            : $"{model.NamespaceName}.";
+        context.AddSource($"{hintPrefix}{model.StructName}Extensions.g.cs", source);
     }
 
     // --- Phase 1: Parsing ---
-    private static QueryModel ParseQueryModel(StructDeclarationSyntax structDecl, string Namespace)
-    {
+    private static QueryModel? ParseQueryModel(GeneratorSyntaxContext ctx)
+    {   
+
+        var structDecl = (StructDeclarationSyntax)ctx.Node;
         if (structDecl.TypeParameterList != null)
             return null;
+        var symbol = ctx.SemanticModel.GetDeclaredSymbol(structDecl) as INamedTypeSymbol;
+
+        if (symbol is null)
+            return null;
+
+        string Namespace = GetNamespace(symbol);
 
         var withTypes = new List<string>();
         var withoutTypes = new List<string>();
@@ -200,7 +195,7 @@ public class QueryGenerator : IIncrementalGenerator
                     new QueryField(
                         Type: cleanType, // Stores "Position" instead of "Span<Position>"
                         Name: fieldName,
-                        IsRef: rawType.Contains("ref"),
+                        IsRef: typeSyntax is RefTypeSyntax,
                         IsReadonly: isReadonly
                     )
                 );
@@ -215,11 +210,11 @@ public class QueryGenerator : IIncrementalGenerator
             structDecl.Identifier.Text,
             Namespace,
             entityFieldName,
-            fields,
-            withTypes,
-            withoutTypes,
-            changedTypes,
-            optional
+            new (fields.ToImmutableArray()),
+            new (withTypes.ToImmutableArray()),
+            new (withoutTypes.ToImmutableArray()),
+            new (changedTypes.ToImmutableArray()),
+            new (optional.ToImmutableArray())
         );
     }
 
@@ -229,6 +224,7 @@ public class QueryGenerator : IIncrementalGenerator
         string namespaceStart = string.IsNullOrEmpty(model.NamespaceName)
             ? ""
             : $"namespace {model.NamespaceName}\n{{";
+        var namespaceEnd = string.IsNullOrEmpty(model.NamespaceName) ? "" : "}";
         if (model.IsSpan)
         {
             StringBuilder spans = new();
@@ -241,6 +237,7 @@ public class QueryGenerator : IIncrementalGenerator
                     $"        {field.Name} = CollectionsMarshal.AsSpan(query.World.GetSparseSet<{field.Type}>().GetDense()){comma}"
                 );
             }
+            
             return $$"""
                 // <auto-generated/>
                 using System;
@@ -263,7 +260,7 @@ public class QueryGenerator : IIncrementalGenerator
                             };
                         }
                     }
-                }
+                {{namespaceEnd}}
                 """;
         }
         var fieldsSB = new StringBuilder();
@@ -277,7 +274,6 @@ public class QueryGenerator : IIncrementalGenerator
         string moveNextLogic = GenerateMoveNextLogic(model, moveNextChecks.ToString());
         string fieldAssignments = GenerateCurrentAssignments(model);
 
-        string namespaceEnd = string.IsNullOrEmpty(model.NamespaceName) ? "" : "}";
         bool needsEntity = model.Fields.Count > 1 || !string.IsNullOrEmpty(model.entityFieldName);
         string entityLocal = needsEntity
             ? "Entity entity = Unsafe.Add(ref _entities, _index);"
@@ -334,12 +330,9 @@ public class QueryGenerator : IIncrementalGenerator
             {{constructorsSB}}
             {{smallestSetLogic}}
                     }
-
-                    public bool MoveNext()
-                    {
+    
             {{moveNextLogic}}
-                        return false;
-                    }
+                     
 
                     public {{model.StructName}} Current
                     {
@@ -374,20 +367,26 @@ public class QueryGenerator : IIncrementalGenerator
     )
     {
         bool needTick = false;
+        bool isMultiComponent = model.Fields.Count > 1;
         for (int i = 0; i < model.Fields.Count; i++)
         {
             var field = model.Fields[i];
             fields.AppendLine($"        private ref {field.Type} _dense{i};");
-            fields.AppendLine($"        private ref int[] _sparse{i};");
             fields.AppendLine($"        internal int _idx{i};");
 
             constructors.AppendLine($"            var set{i} = _ecs.GetSparseSet<{field.Type}>();");
             constructors.AppendLine(
                 $"            _dense{i} = ref MemoryMarshal.GetReference(CollectionsMarshal.AsSpan(set{i}.GetDense()));"
             );
-            constructors.AppendLine(
-                $"            _sparse{i} = ref MemoryMarshal.GetReference(set{i}.GetSparseSet());"
-            );
+
+            if (isMultiComponent)
+            {
+                fields.AppendLine($"        private readonly int[][] _sparse{i};");
+                fields.AppendLine($"        private ref int _cachedPage{i};");
+                constructors.AppendLine($"          _sparse{i} = set{i}.GetSparseSet();");
+                constructors.AppendLine($"          _cachedPage{i} = ref Unsafe.NullRef<int>();");
+            }
+
             bool isChanged = model.ChangedTypes.Contains(field.Type);
             if (!field.IsReadonly || isChanged)
             {
@@ -398,8 +397,19 @@ public class QueryGenerator : IIncrementalGenerator
                 needTick = true;
             }
         }
-        fields.AppendLine(needTick ? $"        private Tick _currentTick;" : "");
-        constructors.AppendLine(needTick ? "        _currentTick = _ecs.GlobalTick;" : "");
+
+        if (isMultiComponent)
+        {
+            fields.AppendLine($"        private int _cachedPageIndex;");
+            constructors.AppendLine($"          _cachedPageIndex = -1;");
+        }
+
+        if (needTick)
+        {
+            fields.AppendLine($"        private Tick _currentTick;");
+            constructors.AppendLine("        _currentTick = _ecs.GlobalTick;");
+                
+        }
     }
 
     private static void GenerateFilterCaches(
@@ -560,28 +570,57 @@ public class QueryGenerator : IIncrementalGenerator
     private static string GenerateMoveNextLogic(QueryModel model, string filterChecks)
     {
         var sb = new StringBuilder();
+        bool hasFilters = !string.IsNullOrEmpty(filterChecks);
+
+        sb.AppendLine("        [MethodImpl(MethodImplOptions.AggressiveInlining)]");
+        sb.AppendLine("        public bool MoveNext()");
+        sb.AppendLine("        {");
+        sb.AppendLine("            int index = _index;");
+        sb.AppendLine("            int denseLength = _denseLength;");
+        sb.AppendLine();
+
+        if(model.Fields.Count == 1)
+        {
+            sb.AppendLine("         while(++index < denseLength){");
+            if (hasFilters)
+            {
+                sb.AppendLine("             Entity entity = Unsafe.Add(ref _entities, index);");
+                sb.AppendLine(filterChecks);
+            }
+            if (model.ChangedTypes.Contains(model.Fields[0].Type))
+            {
+                sb.AppendLine("             if(Unsafe.Add(ref _ticks0, index) <= _systemTick) continue;");
+
+            }
+            sb.AppendLine("             _index = index;");
+            sb.AppendLine("             _idx0 = index;");
+            if (!model.Fields[0].IsReadonly)
+            {
+                sb.AppendLine("             Unsafe.Add(ref _ticks0, index) = _currentTick;");
+            }
+            sb.AppendLine("             return true;");
+            sb.AppendLine("         }");
+            sb.AppendLine();
+            sb.AppendLine("         _index = index;");
+            sb.AppendLine("         return false;");
+            sb.AppendLine("     }");
+
+            return sb.ToString();
+        }
+
         sb.AppendLine("            switch (_indexDriver) {");
 
         for (int driver = 0; driver < model.Fields.Count; driver++)
         {
             sb.AppendLine($"                case {driver}:");
-            sb.AppendLine($"                    while(++_index < _denseLength) {{");
+            sb.AppendLine($"                    while(++index < _denseLength) {{");
             sb.AppendLine(
-                $"                        Entity entity = Unsafe.Add(ref _entities, _index);"
-            );
+                          $"                        Entity entity = Unsafe.Add(ref _entities, index);");
             sb.AppendLine($"                        int entityId = entity.Id;");
+            sb.AppendLine($"                        int pageIndex = entityId >> 12; // Page shift");
+            sb.AppendLine($"                        int pageOffset = entityId & 4095; // Page mask");
 
-            if (model.Fields.Count > 1)
-            {
-                sb.AppendLine(
-                    $"                        int pageIndex = entityId >> 12; // Page shift"
-                );
-                sb.AppendLine(
-                    $"                        int pageOffset = entityId & 4095; // Page mask"
-                );
-            }
-
-            sb.Append(filterChecks);
+            
             if (model.ChangedTypes.Contains(model.Fields[driver].Type))
             {
                 sb.AppendLine(
@@ -589,51 +628,37 @@ public class QueryGenerator : IIncrementalGenerator
                 );
             }
 
+            sb.AppendLine($"                         if (pageIndex != _cachedPageIndex && !TryLoadPages{driver}(pageIndex)) continue;");
+            sb.AppendLine();
+
             for (int other = 0; other < model.Fields.Count; other++)
             {
                 if (driver == other)
                     continue;
 
-                sb.AppendLine(
-                    $$"""
-                    if(pageIndex >= _sparse{{other}}.Length) continue;
-
-                    int[] page{{other}} = Unsafe.Add(ref _sparse{{other}}, pageIndex);
-                    if(page{{other}} == null) continue;
-
-                    ref int pageData{{other}} = ref MemoryMarshal.GetArrayDataReference(page{{other}});
-                    _idx{{other}} = Unsafe.Add(ref pageData{{other}}, pageOffset);
-
-                    if(_idx{{other}} < 0) continue;
-                    _idx{{driver}} = _index;
-"""
-                );
-
+                sb.AppendLine($"                        int idx{other} = Unsafe.Add(ref _cachedPage{other}, pageOffset);");
+                sb.AppendLine($"                        if (idx{other} < 0) continue;");
                 if (model.ChangedTypes.Contains(model.Fields[other].Type))
                 {
                     sb.AppendLine(
                         $"              if (Unsafe.Add(ref _ticks{other}, _idx{other}) <= _systemTick) continue;"
                     );
                 }
-
-                /*
-                    sb.AppendLine(
-                    $"                        if(pageIndex >= _sparse{other}.Length) continue;"
-                );
-                sb.AppendLine(
-                    $"                        int[] page{other} = Unsafe.Add(ref _sparse{other}, pageIndex);"
-                );
-                sb.AppendLine($"                        if(page{other} == null) continue;");
-                sb.AppendLine();
-                sb.AppendLine(
-                    $"                        ref int pageData{other} = ref MemoryMarshal.GetArrayDataReference(page{other});"
-                );
-                sb.AppendLine(
-                    $"                        _idx{other} = Unsafe.Add(ref pageData{other}, pageOffset);"
-                );
-                */
             }
+            if (hasFilters)
+            {
+                sb.Append(filterChecks);
+            }
+
+            sb.AppendLine();
+            sb.AppendLine($"                        _index = index;");
             sb.AppendLine($"                        _idx{driver} = _index;");
+            for (int other = 0; other < model.Fields.Count; other++)
+            {
+                if (driver == other)
+                    continue;
+                sb.AppendLine($"                        _idx{other} = idx{other};");
+            }
             for (int i = 0; i < model.Fields.Count; i++)
             {
                 if (!model.Fields[i].IsReadonly)
@@ -643,11 +668,50 @@ public class QueryGenerator : IIncrementalGenerator
                     );
                 }
             }
-            sb.AppendLine($"                        return true;");
-            sb.AppendLine($"                    }}");
-            sb.AppendLine($"                    break;");
+            sb.AppendLine("                        return true;");
+            sb.AppendLine("                    }");
+            sb.AppendLine("                    break;");
         }
         sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("         _index = index;");
+        sb.AppendLine("         return false;");
+        sb.AppendLine("     }");
+
+        for(int driver = 0; driver < model.Fields.Count; driver++)
+        {
+            sb.AppendLine();
+            sb.AppendLine("        [MethodImpl(MethodImplOptions.AggressiveInlining)]");
+            sb.AppendLine($"        private bool TryLoadPages{driver}(int pageIndex)");
+            sb.AppendLine("        {");
+
+            for (int other = 0; other < model.Fields.Count; other++)
+            {
+                if (driver == other)
+                    continue;
+
+                sb.AppendLine(
+                    $"            if ((uint)pageIndex >= (uint)_sparse{other}.Length) return false;"
+                );
+                sb.AppendLine($"            int[] page{other} = _sparse{other}[pageIndex];");
+                sb.AppendLine($"            if (page{other} is null) return false;");
+            }
+
+            sb.AppendLine();
+            for (int other = 0; other < model.Fields.Count; other++)
+            {
+                if (driver == other)
+                    continue;
+
+                sb.AppendLine(
+                    $"            _cachedPage{other} = ref MemoryMarshal.GetArrayDataReference(page{other});"
+                );
+            }
+            sb.AppendLine("            _cachedPageIndex = pageIndex;");
+            sb.AppendLine("            return true;");
+            sb.AppendLine("        }");
+        }
+
         return sb.ToString();
     }
 
@@ -691,34 +755,20 @@ public class QueryGenerator : IIncrementalGenerator
 
     private static string GenerateAccess(FieldAccess fieldAccess, QueryModel model)
     {
-        bool readOnly = false;
-        string access = "Writes";
-        if (fieldAccess == FieldAccess.Read)
-        {
-            access = "Reads";
-            readOnly = true;
-        }
-        var types = new StringBuilder();
-        var comma = "";
-        for (int i = 0; i < model.Fields.Count; i++)
-        {
-            var field = model.Fields[i];
-            if (field.IsReadonly && !readOnly)
-                continue;
-            comma = model.Fields.Count - 1 == i ? "" : ",";
+        bool readOnly = fieldAccess == FieldAccess.Read;
+        string access = readOnly ? "Reads" : "Writes";
 
-            types.AppendLine($"typeof({field.Type}){comma}");
-        }
-        comma = (model.Optionals.Count > 0 && model.Fields.Count > 0) ? "," : "";
-        types.Append(comma);
-        for (int i = 0; i < model.Optionals.Count; i++)
-        {
-            var field = model.Optionals[i];
-            if (!field.IsRef && !readOnly)
-                continue;
-            comma = model.Optionals.Count - 1 == i ? "" : ",";
-            types.AppendLine($"typeof({field.Type}){comma}");
-        }
+        var names = new List<string>();
+
+        foreach (var field in model.Fields)
+            if (readOnly || !field.IsReadonly)
+                names.Add($"typeof({field.Type})");
+
+        foreach (var opt in model.Optionals)
+            if (readOnly || opt.IsRef)
+                names.Add($"typeof({opt.Type})");
+
+        string types = string.Join(", ", names);
         return $$"""
             public static Type[] Get{{access}} = new Type[]{ 
               {{types}} 
@@ -734,7 +784,7 @@ public class QueryGenerator : IIncrementalGenerator
         var assignment = new StringBuilder();
         var optionals = new StringBuilder();
 
-        var comma = "";
+        string comma;
         for (int i = 0; i < model.Fields.Count; i++)
         {
             var field = model.Fields[i];
@@ -754,7 +804,7 @@ public class QueryGenerator : IIncrementalGenerator
         for (int i = 0; i < model.Optionals.Count; i++)
         {
             var opt = model.Optionals[i];
-            comma = (i == model.Fields.Count - 1) ? "" : ",";
+            comma = (i == model.Optionals.Count - 1) ? "" : ",";
             if (!opt.IsRef)
             {
                 assignment.AppendLine(
