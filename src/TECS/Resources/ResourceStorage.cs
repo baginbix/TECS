@@ -14,6 +14,8 @@ namespace TECS.Resources
 
         public Tick LastChangedTick => _changedTick;
 
+        public static implicit operator T(ResourceStorage<T> storage) => storage._resource;
+
         public ResourceStorage(T resource)
         {
             _resource = resource;

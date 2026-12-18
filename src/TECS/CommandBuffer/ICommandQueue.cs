@@ -8,7 +8,7 @@ namespace TECS.Commands
 {
     public interface ICommandQueue
     {
-        void Flush(ECS ecs, Span<Entity> mappedIDs);
-
+        void Flush(ECS ecs, ReadOnlySpan<Entity> map);
+        void Clear();
     }
 }

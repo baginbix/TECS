@@ -8,7 +8,7 @@ using TECS.Systems;
 
 namespace TECS.Scheduler
 {
-    public class StandardScheduler : IScheduler
+    public class StandardScheduler : ISystemScheduler
     {
         private IExecutor _executor;
         private readonly List<SystemItem> _systems = new();
@@ -17,18 +17,18 @@ namespace TECS.Scheduler
 
         public StandardScheduler()
         {
-            _executor = new MultiThreadExecutor();
+            _executor = new MultiThreadExecutor(Environment.ProcessorCount);
         }
 
         public void SetExecutor(IExecutor executor) => _executor = executor;
 
-        public void AddSystem<T>(SystemBinding system)
+        public void AddSystem(SystemBinding system)
         {
             _systems.Add(new() { System = system, LastRunTick = 0 });
             _isDirty = true;
         }
 
-        public void RunPhase(ECS ecs)
+        public void Run(ECS ecs)
         {
             if (_isDirty)
             {

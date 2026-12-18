@@ -9,9 +9,12 @@ namespace TECS.Scheduler
     /// </summary>
     public interface IScheduler
     {
-        void SetExecutor(IExecutor executor);
-        void AddSystem<TSchedule>(SystemBinding system);
+        void Run(ECS ecs);
+    }
 
-        void RunPhase(ECS ecs);
+    public interface ISystemScheduler : IScheduler
+    {
+        void AddSystem(SystemBinding system);
+        void SetExecutor(IExecutor executor);
     }
 }

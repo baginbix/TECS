@@ -11,11 +11,28 @@ public class SingleThreadExecutor : IExecutor
 {
     public void Execute(List<SystemNode> systems, ECS ecs)
     {
-        CommandBuffer cmd = new();
-        foreach (var system in systems)
+        try
         {
-            system.System.System.Run(ecs, cmd, system.System.LastRunTick);
+            foreach (var system in systems)
+            {
+                system.System.System.Run(ecs, system.CommandBuffer, system.System.LastRunTick);
+                system.System.LastRunTick = ecs.GlobalTick;
+            }
         }
-        ecs.AddBuffer(cmd);
+        catch
+        {
+            foreach (var system in systems)
+            {
+                system.CommandBuffer.Clear();
+            }
+            throw;
+        }
+
+        foreach(var system in systems)
+        {
+            system.CommandBuffer.Flush(ecs);
+        }
+        
+        
     }
 }

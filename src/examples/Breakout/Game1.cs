@@ -40,6 +40,7 @@ public class Game1 : Game
             spriteBatch = _spriteBatch,
             device = GraphicsDevice
         });
+        app.AddResource(new Score());
 
         // TODO: use this.Content to load your game content here
     }

@@ -13,4 +13,8 @@ public struct Update;
 public struct PostUpdate;
 
 // Transisions states like this OnEnter -> OnUpdate -> OnExit
+// Does not run OnUpdate, only transitions to and from it.
 public struct StateTransition;
+
+// Runs states OnUpdate the same frame it transisions to it.
+public struct StateUpdate;

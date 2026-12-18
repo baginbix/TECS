@@ -3,47 +3,49 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 
 namespace TECS.Commands
 {
     public class ComponentQueue<T> : ICommandQueue
     where T : struct
     {
-        private List<(T component, Entity entity)> componentsToInsert;
-        private List<Entity> componentsToRemove;
-        public ComponentQueue()
+       private struct Command
         {
-            componentsToInsert = new(100);
-            componentsToRemove = new(100);
+            public T Component;
+            public Entity Entity;
+            public bool isInsert;
         }
 
-        public void InsertComponent(T component, Entity entity)
+        private readonly List<Command> commands = new();
+
+        public void Insert(in T component, Entity entity)
         {
-            componentsToInsert.Add((component, entity));
+            commands.Add(new Command { Component = component, Entity = entity, isInsert = true });
         }
 
-        public void RemoveComponent(Entity entity)
+        public void Remove(Entity entity)
         {
-            componentsToRemove.Add(entity);
+            commands.Add(new Command { Component = default(T), Entity = entity, isInsert = false });
         }
 
-        public void Flush(ECS ecs, Span<Entity > mappedIDs)
+        public void Flush(ECS ecs, ReadOnlySpan<Entity > mappedIDs)
         {
-            foreach(var (component, entity) in componentsToInsert)
+            foreach(ref readonly var command in CollectionsMarshal.AsSpan(commands) )
             {
-                var id = entity;
-                if(id.Id < 0){
-                    id = mappedIDs[id.Id * -1 - 1];
+                var entity = CommandBuffer.Resolve(command.Entity, mappedIDs);
+                if(command.isInsert)
+                {
+                    ecs.InsertComponent(entity, command.Component);
                 }
-                ecs.InsertComponent(id, component);
+                else
+                {
+                    ecs.RemoveComponent<T>(entity);
+                }
             }
-            componentsToInsert.Clear();
-
-            foreach(var entity in componentsToRemove){
-                ecs.RemoveComponent<T>(entity);
-            }
-            componentsToRemove.Clear();
         }
+
+        public void Clear() => commands.Clear();
 
     }
 }

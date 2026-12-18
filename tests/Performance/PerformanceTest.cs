@@ -5,6 +5,7 @@ using System.Runtime.Intrinsics;
 using BenchmarkDotNet.Attributes;
 using TECS;
 using TECS.Commands;
+using TECS.Entities; // Remove if Entity lives directly in TECS
 using TECS.Query; // Ensure your Query namespace is included
 using TECS.Scheduler.Labels;
 
@@ -96,6 +97,11 @@ public class EcsBenchmarks
     private ECS ecs;
     private CommandBuffer cmd;
 
+    // Isolated world + buffer for warm insert/destroy benchmarks so query benchmarks stay untouched
+    private ECS _warmEcs;
+    private CommandBuffer _warmCmd;
+    private Entity[] _warmEntities;
+
     [Params(100_000)]
     public int EntityCount { get; set; }
 
@@ -136,7 +142,95 @@ public class EcsBenchmarks
 
         // Register the benchmark system
         app.AddSystem<Update>(BenchmarkSystems.ProcessOneComponent);
+
+        // Pre-warm dedicated ECS + CommandBuffer pools to EntityCount capacity
+        _warmEcs = new ECS();
+        _warmCmd = new CommandBuffer();
+        _warmEntities = new Entity[EntityCount];
+
+        for (int i = 0; i < EntityCount; i++)
+        {
+            var e = _warmEcs.CreateEntity();
+            _warmEntities[i] = e;
+            _warmCmd.InsertComponent(e, new Position { X = i, Y = i });
+            _warmCmd.InsertComponent(e, new Velocity { Dx = 1f, Dy = 1f });
+        }
+        _warmCmd.Flush(_warmEcs);
+
+        for (int i = 0; i < EntityCount; i++)
+        {
+            _warmCmd.DestroyEntity(_warmEntities[i]);
+        }
+        _warmCmd.Flush(_warmEcs);
     }
+
+    // --- Entity Insertion & Allocation Benchmarks ---
+
+    [Benchmark]
+    public ECS DirectInsert_Cold()
+    {
+        var world = new ECS();
+        for (int i = 0; i < EntityCount; i++)
+        {
+            var e = world.CreateEntity();
+            world.InsertComponent(e, new Position { X = i, Y = i });
+            world.InsertComponent(e, new Velocity { Dx = 1f, Dy = 1f });
+        }
+        return world;
+    }
+
+    [Benchmark]
+    public ECS CommandBufferSpawn_Cold()
+    {
+        var world = new ECS();
+        var buffer = new CommandBuffer();
+        for (int i = 0; i < EntityCount; i++)
+        {
+            buffer.SpawnEntity()
+                .With(new Position { X = i, Y = i })
+                .With(new Velocity { Dx = 1f, Dy = 1f });
+        }
+        buffer.Flush(world);
+        return world;
+    }
+
+    [Benchmark]
+    public void DirectInsertAndDestroy_Warm()
+    {
+        for (int i = 0; i < EntityCount; i++)
+        {
+            var e = _warmEcs.CreateEntity();
+            _warmEntities[i] = e;
+            _warmEcs.InsertComponent(e, new Position { X = i, Y = i });
+            _warmEcs.InsertComponent(e, new Velocity { Dx = 1f, Dy = 1f });
+        }
+
+        for (int i = 0; i < EntityCount; i++)
+        {
+            _warmEcs.DestroyEntity(_warmEntities[i]);
+        }
+    }
+
+    [Benchmark]
+    public void CommandBufferInsertAndDestroy_Warm()
+    {
+        for (int i = 0; i < EntityCount; i++)
+        {
+            var e = _warmEcs.CreateEntity();
+            _warmEntities[i] = e;
+            _warmCmd.InsertComponent(e, new Position { X = i, Y = i });
+            _warmCmd.InsertComponent(e, new Velocity { Dx = 1f, Dy = 1f });
+        }
+        _warmCmd.Flush(_warmEcs);
+
+        for (int i = 0; i < EntityCount; i++)
+        {
+            _warmCmd.DestroyEntity(_warmEntities[i]);
+        }
+        _warmCmd.Flush(_warmEcs);
+    }
+
+    // --- Query Iteration Benchmarks ---
 
     [Benchmark]
     public void IterateSystemOneComponent()
@@ -234,7 +328,7 @@ public class EcsBenchmarks
         var velSpan = MemoryMarshal.Cast<Velocity, float>(velocitySet);
 
         int i = 0;
-        for (; i < posSpan.Length; i += 8)
+        for (; i <= posSpan.Length - 8; i += 8)
         {
             Vector256<float> pVec = Vector256.LoadUnsafe(ref posSpan[i]);
             Vector256<float> vVec = Vector256.LoadUnsafe(ref velSpan[i]);
@@ -244,13 +338,10 @@ public class EcsBenchmarks
             result.StoreUnsafe(ref posSpan[i]);
         }
 
-        if (i < posSpan.Length)
+        for (; i < posSpan.Length; i += 2)
         {
-            for (; i < posSpan.Length; i += 2)
-            {
-                posSpan[i] += velSpan[i];
-                posSpan[i + 1] += velSpan[i + 1];
-            }
+            posSpan[i] += velSpan[i];
+            posSpan[i + 1] += velSpan[i + 1];
         }
     }
 }

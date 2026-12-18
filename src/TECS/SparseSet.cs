@@ -1,5 +1,7 @@
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text;
 using TECS.Result;
 
 namespace TECS
@@ -23,22 +25,23 @@ namespace TECS
 
         List<T> dense;
         List<Tick> ticks;
-        List<Entity> denseEntities = new List<Entity>();
+        List<Entity> denseEntities;
         int[][] sparse;
         private static readonly bool isTag =
             typeof(T)
                 .GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
                 .Length == 0;
 
-        public int Size => dense.Count;
+        public int Size => denseEntities.Count;
 
         public SparseSet(int size)
         {
             dense = !isTag ? new List<T>(size) : new List<T>(0);
+            ticks = !isTag ? new List<Tick>(size) : new List<Tick>(0);
+            denseEntities = new List<Entity>(size);
 
             int numPages = (size + PAGE_SIZE - 1) >> PAGE_SHIFT;
             sparse = new int[numPages][];
-            ticks = new List<Tick>(size);
         }
 
         public void Add(Entity entity, T data, Tick currentTick)
@@ -48,22 +51,23 @@ namespace TECS
 
             if (pageIndex >= sparse.Length)
             {
-                int newNumPages = pageIndex + 1;
+                int newNumPages = Math.Max(pageIndex + 1, Math.Max(4, sparse.Length * 2));
                 Array.Resize(ref sparse, newNumPages);
             }
-
-            if (sparse[pageIndex] is null)
+            int[] page = sparse[pageIndex];
+            if (page is null)
             {
-                sparse[pageIndex] = new int[PAGE_SIZE];
-                Array.Fill(sparse[pageIndex], -1);
+                page = new int[PAGE_SIZE];
+                Array.Fill(page, -1);
+                sparse[pageIndex] = page;
             }
-            if (sparse[pageIndex][pageOffset] != -1)
+            int existingPage = page[pageOffset];
+            if (existingPage!= -1)
             {
                 if (!isTag)
                 {
-                    var denseIndex = sparse[pageIndex][pageOffset];
-                    dense[denseIndex] = data;
-                    ticks[denseIndex] = currentTick;
+                    dense[existingPage] = data;
+                    ticks[existingPage] = currentTick;
                 }
                 return;
             }
@@ -71,47 +75,48 @@ namespace TECS
             if (!isTag)
             {
                 dense.Add(data);
-                if (ticks.Count < entity.Id) { }
                 ticks.Add(currentTick);
             }
+            int newDenseIndex = denseEntities.Count;
             denseEntities.Add(entity);
-            sparse[pageIndex][pageOffset] = denseEntities.Count - 1;
+            page[pageOffset] = newDenseIndex;
         }
 
         public void Remove(Entity entity)
         {
             int pageIndex = entity.Id >> PAGE_SHIFT;
+            if((uint)pageIndex >= (uint)sparse.Length) return;
+
+            var page = sparse[pageIndex];
+            if(page is null) return;
+
             int pageOffset = entity.Id & PAGE_MASK;
-
-            if (pageIndex >= sparse.Length || sparse[pageIndex] == null || sparse[pageIndex][pageOffset] == -1)
-            {
-                return;
-            }
+            int denseId = page[pageOffset];
+            if(denseId == -1) return;
             
+            int lastIndex = denseEntities.Count - 1;
+            if(denseId != lastIndex)
+            {
+                Entity lastEntity = denseEntities[lastIndex];
+                denseEntities[denseId] = lastEntity;
 
-            int denseId = sparse[pageIndex][pageOffset];
-            int index = denseEntities.Count - 1;
-            Entity lastEntity = denseEntities[index];
+                if (!isTag)
+                {
+                    dense[denseId] = dense[lastIndex];
+                    ticks[denseId] = ticks[lastIndex];
+                }
 
-            int pageIndexLast = lastEntity.Id >> PAGE_SHIFT;
-            int pageOffsetLast = lastEntity.Id & PAGE_MASK;
-            if (pageIndexLast >= sparse.Length || sparse[pageIndexLast] == null)
-                return;
-
+                sparse[lastEntity.Id >> PAGE_SHIFT][lastEntity.Id & PAGE_MASK] = denseId;
+            }
             if (!isTag)
             {
-                dense[denseId] = dense[index];
-                dense.RemoveAt(index);
-                ticks[denseId] = ticks[index];
-                ticks.RemoveAt(index);
+                dense.RemoveAt(lastIndex);
+                ticks.RemoveAt(lastIndex);
             }
 
-            denseEntities[denseId] = denseEntities[index];
+            denseEntities.RemoveAt(lastIndex);
 
-            denseEntities.RemoveAt(denseEntities.Count - 1);
-
-            sparse[pageIndexLast][pageOffsetLast] = denseId;
-            sparse[pageIndex][pageOffset] = -1;
+            page[pageOffset] = -1;
         }
 
         /*
@@ -156,13 +161,15 @@ namespace TECS
             return dense;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool Contains(Entity entity)
         {
             int pageIndex = entity.Id >> PAGE_SHIFT;
             int pageOffset = entity.Id & PAGE_MASK;
             return pageIndex < sparse.Length
                 && sparse[pageIndex] != null
-                && sparse[pageIndex][pageOffset] != -1;
+                && sparse[pageIndex][pageOffset] != -1
+                && entity.Version == denseEntities[sparse[pageIndex][pageOffset]].Version;
         }
 
         public List<Entity> GetEntities()

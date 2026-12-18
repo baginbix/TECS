@@ -8,22 +8,19 @@ class StateSchedule : IScheduler
 {
     private List<IStateManager> _states = new();
 
-    public void AddSystem<TSchedule>(SystemBinding system) { }
-
     public void AddManager(IStateManager manager)
     {
         if (!_states.Contains(manager))
             _states.Add(manager);
     }
 
-    public void RunPhase(ECS ecs)
+    public void Run(ECS ecs)
     {
         var cmd = new CommandBuffer();
         foreach (var state in _states)
         {
-            state.ProcessTransitions(ecs, ref cmd);
+            state.ProcessTransitions(ecs, cmd);
         }
-
         ecs.AddBuffer(cmd);
     }
 
@@ -31,12 +28,7 @@ class StateSchedule : IScheduler
     {
         foreach (var state in _states)
         {
-            state.RunActiveState(ecs, ref cmd);
+            state.RunActiveState(ecs, cmd);
         }
-    }
-
-    public void SetExecutor(IExecutor executor)
-    {
-        throw new NotImplementedException();
     }
 }

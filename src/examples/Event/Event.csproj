@@ -1,5 +1,4 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
-
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
@@ -7,6 +6,11 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../TECS/TECS.csproj" />
+    <ProjectReference Include="..\..\src\TECS\TECS.csproj" />
+
+    <!--This runs the generator to build your AddSystem extensions -->
+    <ProjectReference Include="..\..\src\Generator\Generator.csproj" 
+                      OutputItemType="Analyzer" 
+                      ReferenceOutputAssembly="false" />
   </ItemGroup>
 </Project>

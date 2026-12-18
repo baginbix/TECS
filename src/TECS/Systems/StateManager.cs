@@ -5,22 +5,23 @@ namespace TECS.Systems;
 
 public interface IStateManager
 {
-    void Initialize(ECS ecs, ref CommandBuffer cmd);
-    void ProcessTransitions(ECS ecs, ref CommandBuffer cmd);
-    void RunActiveState(ECS ecs, ref CommandBuffer cmd);
-
+    void Initialize(ECS ecs, CommandBuffer cmd);
+    void ProcessTransitions(ECS ecs, CommandBuffer cmd);
+    void RunActiveState(ECS ecs, CommandBuffer cmd);
 }
 
-public class StateManager<TState> :IStateManager,IResource where TState: struct, Enum
+public class StateManager<TState> : IStateManager, IResource
+    where TState : struct, Enum
 {
+    private bool isTransitioning;
+    private bool _firstRun = true;
     private Stack<TState> activeStates = new();
     private TState? nextState;
-    private bool isTransitioning;
 
     private Dictionary<TState, List<SystemBinding>> onEnter = new();
     private Dictionary<TState, List<SystemBinding>> onUpdate = new();
     private Dictionary<TState, List<SystemBinding>> onExit = new();
-    
+
     public StateManager(TState initialState)
     {
         activeStates.Push(initialState);
@@ -33,12 +34,12 @@ public class StateManager<TState> :IStateManager,IResource where TState: struct,
         }
     }
 
-    public void Initialize(ECS ecs, ref CommandBuffer cmd)
+    public void Initialize(ECS ecs, CommandBuffer cmd)
     {
-        foreach(var sys in onEnter[CurrentState])
-            sys.Run(ecs, cmd,0);
+        foreach (var sys in onEnter[CurrentState])
+            sys.Run(ecs, cmd, 0);
     }
-    
+
     public TState CurrentState => activeStates.Peek();
 
     public void SetState(TState state)
@@ -46,21 +47,28 @@ public class StateManager<TState> :IStateManager,IResource where TState: struct,
         nextState = state;
         isTransitioning = true;
     }
-    
-    //TODO::Fix StateManager it shouldn't need an object
+
     public void AddEnterSystem(TState state, SystemBinding system) => onEnter[state].Add(system);
+
     public void AddUpdateSystem(TState state, SystemBinding system) => onUpdate[state].Add(system);
+
     public void AddExitSystem(TState state, SystemBinding system) => onExit[state].Add(system);
 
-    public void ProcessTransitions(ECS ecs, ref CommandBuffer cmd)
+    public void ProcessTransitions(ECS ecs, CommandBuffer cmd)
     {
-        if(!isTransitioning || nextState == null)
+        if (_firstRun)
+        {
+            RunOnEnter(ecs, cmd, CurrentState);
+            _firstRun = false;
+            return;
+        }
+        if (!isTransitioning || nextState == null)
             return;
 
         TState oldState = CurrentState;
         TState newState = nextState.Value;
 
-        foreach(var system in onExit[oldState]) 
+        foreach (var system in onExit[oldState])
             system.Run(ecs, cmd, 0);
 
         activeStates.Pop();
@@ -69,11 +77,16 @@ public class StateManager<TState> :IStateManager,IResource where TState: struct,
         isTransitioning = false;
         nextState = default;
 
-        foreach(var sys in onEnter[newState])
+        RunOnEnter(ecs, cmd, newState);
+    }
+
+    private void RunOnEnter(ECS ecs, CommandBuffer cmd, TState currentState)
+    {
+        foreach (var sys in onEnter[currentState])
             sys.Run(ecs, cmd, 0);
     }
 
-    public void RunActiveState(ECS ecs, ref CommandBuffer cmd)
+    public void RunActiveState(ECS ecs, CommandBuffer cmd)
     {
         foreach (var sys in onUpdate[CurrentState])
         {

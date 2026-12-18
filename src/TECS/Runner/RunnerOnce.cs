@@ -17,16 +17,16 @@ namespace TECS.Runner
         bool initialized = false;
         private ECS ecs;
 
-        public void Run(App _app)
+        public void Run(App app)
         {
             if (!initialized)
             {
-                ecs = _app.ecs;
+                ecs = app.ecs;
                 ecs.InsertResource<Time.Time>();
                 initialized = true;
                 _scheduler = ecs.GetResource<MainScheduler>().GetResource();
             }
-            _scheduler.RunPhase(ecs);
+            _scheduler.Run(ecs);
             ecs.Flush();
             ecs.NextTick();
         }

@@ -19,3 +19,8 @@ public class Assets:IResource
         return textures[name];
     }
 }
+
+public class Score : IResource
+{
+    public int Value;
+}

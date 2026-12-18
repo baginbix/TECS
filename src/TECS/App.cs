@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Diagnostics;
 using TECS.Commands;
 using TECS.Executors;
@@ -7,6 +8,7 @@ using TECS.Resources;
 using TECS.Runner;
 using TECS.Scheduler;
 using TECS.Scheduler.Labels;
+using TECS.States;
 using TECS.Systems;
 
 namespace TECS;
@@ -34,20 +36,23 @@ public partial class App
     private IRunner _runner;
     private IScheduler _scheduler;
     public IScheduler Scheduler => _scheduler;
+    private readonly StateRegistry _stateRegistry = new();
+    private readonly Schedulers _schedulers;
+    private readonly MainScheduleOrder _scheduleOrder = new();
 
     public App()
     {
         ecs = new ECS();
-        //systemManager = new (ecs);
         _runner = new RunnerOnce();
-        // The main scheduler that runs the other schedulers
-        var rootScheduler = new MainScheduler(ecs);
+
+        var rootScheduler = new MainScheduler();
         _scheduler = rootScheduler;
         AddResource(rootScheduler);
 
-        // Sub schedulers for each phase
-        var schedulers = new Schedulers();
-        AddResource(schedulers);
+        _schedulers = new Schedulers(_stateRegistry);
+        AddResource(_schedulers);
+        AddResource(_scheduleOrder);
+        AddResource(_stateRegistry);
     }
 
     public App SetRunner(IRunner runner)
@@ -68,6 +73,7 @@ public partial class App
         var stateManager = new StateManager<TState>(startState);
         //systemManager.AddStateManager(stateManager)
         ecs.InsertResource(stateManager);
+        _stateRegistry.AddManager(stateManager);
         return this;
     }
 
@@ -87,8 +93,16 @@ public partial class App
 
     public App AddSystemBinding<TSchedule>(SystemBinding systemBinding)
     {
-        _scheduler.AddSystem<TSchedule>(systemBinding);
-        //systemManager.Add(systemBinding,phase);
+        if(ecs.GetResource<Schedulers>().GetResource().schedulers[typeof(TSchedule)] is ISystemScheduler scheduler)
+        {
+            Debug.Print($"Adding {systemBinding.GetType().Name}..");
+            scheduler.AddSystem(systemBinding);
+        }
+        else
+        {
+            //TODO: Change this to a Result<T, Error> because fuck exceptions
+            throw new KeyNotFoundException();
+        }
         return this;
     }
 
@@ -96,10 +110,12 @@ public partial class App
         where TState : struct, Enum
     {
         var stateManager = ecs.GetResource<StateManager<TState>>().GetResource();
+        /*
         (
             (StateSchedule)
                 ecs.GetResource<Schedulers>().GetResource().schedulers[typeof(StateTransition)]
         ).AddManager(stateManager);
+        */
         stateManager.AddEnterSystem(state, binding);
         return this;
     }
@@ -110,7 +126,7 @@ public partial class App
         var stateManager = ecs.GetResource<StateManager<TState>>().GetResource();
 
         var schedulers = ecs.GetResource<Schedulers>().GetResource();
-        ((StateSchedule)schedulers.schedulers[typeof(StateTransition)]).AddManager(stateManager);
+        //((StateSchedule)schedulers.schedulers[typeof(StateTransition)]).AddManager(stateManager);
         stateManager.AddUpdateSystem(state, binding);
         return this;
     }
@@ -119,10 +135,12 @@ public partial class App
         where TState : struct, Enum
     {
         var stateManager = ecs.GetResource<StateManager<TState>>().GetResource();
+        /*
         (
             (StateSchedule)
                 ecs.GetResource<Schedulers>().GetResource().schedulers[typeof(StateTransition)]
         ).AddManager(stateManager);
+        */
         stateManager.AddExitSystem(state, binding);
         return this;
     }
@@ -142,18 +160,30 @@ public partial class App
 
     public IScheduler GetScheduler<TSchedule>()
     {
-        return ecs.GetResource<Schedulers>().GetResource().schedulers[typeof(TSchedule)];
+        Schedulers schedulers = ecs.GetResource<Schedulers>();
+        return schedulers.schedulers[typeof(TSchedule)];
     }
 
-    public void SetExcecutorForScheduler<TSchedule>(IExecutor executor)
+    public App SetExecutorForScheduler<TSchedule>(IExecutor executor)
     {
-        ecs.GetResource<Schedulers>().GetResource().schedulers[typeof(TSchedule)].SetExecutor(executor);
+        
+        if(ecs.GetResource<Schedulers>().GetResource().schedulers[typeof(TSchedule)] is ISystemScheduler scheduler)
+        {
+            scheduler.SetExecutor(executor);
+        }
+        else
+        {
+            Debug.Print($"TECS::App.SetExcecutorForScheduler<{typeof(TSchedule)}> is not a scheduler that has an executor");
+        }
+
+        return this;
     }
 
 
     public App SetScheduler<TSchedule>(IScheduler scheduler)
     {   
-        ecs.GetResource<Schedulers>().GetResource().schedulers[typeof(TSchedule)] = scheduler;
+        Schedulers schedulers = ecs.GetResource<Schedulers>();
+        schedulers.SetScheduler<TSchedule>(scheduler);
         return this; 
     }
 

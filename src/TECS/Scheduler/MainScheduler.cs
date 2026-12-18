@@ -8,44 +8,53 @@ namespace TECS.Scheduler
 {
     public class MainScheduler : IResource, IScheduler
     {
-        ECS _ecs;
-        bool initialized = false;
+        private bool _initialized;
+        private int _cachedVersion = 0;
+        private int _cachedRegistryVesion = 0;
+        private IScheduler[] _startupPhases = [];
+        private IScheduler[] _framePhases = [];
 
-        public MainScheduler(ECS ecs)
+        public void Run(ECS ecs)
         {
-            _ecs = ecs;
-        }
-
-        public void AddSystem<TSchedule>(SystemBinding system)
-        {
-            var schedulers = _ecs.GetResource<Schedulers>().GetResource();
-            schedulers.schedulers[typeof(TSchedule)].AddSystem<TSchedule>(system);
-        }
-
-        public void RunPhase(ECS ecs)
-        {
-            var schedulers = ecs.GetResource<Schedulers>().GetResource();
-            if (!initialized)
+            var order = ecs.GetResource<MainScheduleOrder>().GetResource();
+            var registry = ecs.GetResource<Schedulers>().GetResource();
+            if(_cachedVersion != order.Version || registry.Version != _cachedRegistryVesion)
             {
-                schedulers.schedulers[typeof(Startup)].RunPhase(ecs);
-                initialized = true;
-                ecs.Flush();
+                RebuildCache(registry.schedulers, order);
             }
 
-            schedulers.schedulers[typeof(PreUpdate)].RunPhase(ecs);
-            schedulers.schedulers[typeof(StateTransition)].RunPhase(ecs);
-            ecs.Flush();
-            schedulers.schedulers[typeof(Update)].RunPhase(ecs);
-            var cmd = new CommandBuffer();
-            var StateSchedule = (StateSchedule)schedulers.schedulers[typeof(StateTransition)];
+            if (!_initialized)
+            {
+                for(int i = 0; i < _startupPhases.Length; i++)
+                {
+                    _startupPhases[i].Run(ecs);
+                }
 
-            StateSchedule.RunUpdate(ecs, cmd);
+                _initialized = true;
+            }
 
-            schedulers.schedulers[typeof(PostUpdate)].RunPhase(ecs);
-            ecs.AddBuffer(cmd);
-            ecs.Flush();
+            for(int i = 0; i < _framePhases.Length; i++)
+            {
+                _framePhases[i].Run(ecs);
+            }
         }
 
-        public void SetExecutor(IExecutor executor) { }
+        private void RebuildCache(Dictionary<Type, IScheduler> registry , MainScheduleOrder order)
+        {
+            _startupPhases = Resolve(order.StartupOrder, registry);
+            _framePhases = Resolve(order.FrameOrder, registry);
+            _cachedVersion = order.Version;
+        }
+
+        private static IScheduler[] Resolve(IReadOnlyList<Type> labels, Dictionary<Type, IScheduler> registry)
+        {
+            var result = new IScheduler[labels.Count];
+            for(int i = 0; i < labels.Count; i++)
+            {
+                result[i] = registry[labels[i]];
+            }
+            return result;
+        }
+
     }
 }

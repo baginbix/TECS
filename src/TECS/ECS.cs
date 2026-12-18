@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using TECS.Commands;
 using TECS.Components;
 using TECS.Event;
@@ -39,10 +40,7 @@ namespace TECS
         public Tick GlobalTick { get; private set; } = 1;
         EntityManager entityManager;
         ISparseSet[] components;
-
-        Dictionary<Bitset, SparseSet<Entity>> groups;
-
-        private Bitset[] entityMasks;
+        List<ISparseSet> activePools;
 
         Dictionary<Type, IResourceStorage> resources;
 
@@ -64,9 +62,8 @@ namespace TECS
         {
             int maxEntityCount = 1000;
             components = new ISparseSet[100];
+            activePools = new List<ISparseSet>(16);
             entityManager = new();
-            groups = new();
-            entityMasks = new Bitset[maxEntityCount];
             resources = new();
             cachedWriters = new Dictionary<Type, IEventWriter>();
             cachedReaders = new Dictionary<(Type systemType, Type eventType), IEventReader>();
@@ -84,11 +81,7 @@ namespace TECS
         public Entity CreateEntity()
         {
             Entity entity = entityManager.GetId();
-            if (entity.Id >= entityMasks.Length)
-            {
-                Array.Resize(ref entityMasks, entityMasks.Length * 2);
-            }
-            entityMasks[entity.Id] = new();
+
             return entity;
         }
 
@@ -102,7 +95,6 @@ namespace TECS
         {
             resources.Add(typeof(T), new ResourceStorage<T>(newResource));
         }
-
         public void InsertResource<T>()
             where T : IResource, new()
         {
@@ -156,28 +148,32 @@ namespace TECS
         public void InsertComponent<T>(Entity entityId, T component)
             where T : struct
         {
-            int typeId = ComponentID<T>.Value;
             SparseSet<T> set = GetOrCreateSet<T>();
 
             set.Add(entityId, component, GlobalTick);
-            entityMasks[entityId.Id].SetBit(typeId);
         }
 
         public SparseSet<T> GetOrCreateSet<T>()
             where T : struct
         {
             int typeID = ComponentID<T>.Value;
+
             if (typeID >= components.Length)
             {
-                Array.Resize(ref components, Math.Max(typeID + 1, components.Length * 2));
-            }
-            if (components[typeID] == null)
-            {
-                components[typeID] = new SparseSet<T>(1000);
-                ComponentRegistry.Register(typeof(T));
+                int newSize = Math.Max(typeID + 1, components.Length * 2);
+                Array.Resize(ref components, newSize);
             }
 
-            return (SparseSet<T>)components[typeID];
+            ISparseSet pool = components[typeID];
+            if (pool is null)
+            {
+                var newSet = new SparseSet<T>(1000);
+                components[typeID] = newSet;
+                activePools.Add(newSet);
+                return newSet;
+            }
+
+            return (SparseSet<T>)pool;
         }
 
         public List<T> QueryComponent<T>()
@@ -209,17 +205,14 @@ namespace TECS
 
         public void DestroyEntity(Entity entity)
         {
-            Bitset bitset = entityMasks[entity.Id];
 
-            for (int i = 0; i < components.Length; i++)
+            // If the entity is already dead make sure no structuralhanges are made
+            if(!entityManager.IsAlive(entity)) return;
+            var marshaled = CollectionsMarshal.AsSpan(activePools);
+            foreach(var pool in marshaled)
             {
-                if (bitset.HasBit(i))
-                {
-                    components[i].Remove(entity);
-                }
+                pool.Remove(entity);
             }
-
-            entityMasks[entity.Id].ClearBits();
 
             //Release ID back to EntityManager
             entityManager.Free(entity);
@@ -230,7 +223,6 @@ namespace TECS
         {
             SparseSet<T> set = GetOrCreateSet<T>();
             set.Remove(entityId);
-            entityMasks[entityId.Id].ClearBit(ComponentID<T>.Value);
         }
 
         public OptionMut<T> QueryComponent<T>(Entity entity)
