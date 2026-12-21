@@ -21,7 +21,9 @@
   <Folder Name="/TECS/" />
   <Folder Name="/Examples/" />
   <Folder Name="/Tests/">
+    <Project Path="tests/IntegrationTests/IntegrationTests.csproj" />
     <Project Path="tests/Performance/Performance.csproj" />
     <Project Path="tests/UnitTestsECS/UnitTestsECS.csproj" />
   </Folder>
+  <Project Path="sandbox/sandbox.csproj" />
 </Solution>

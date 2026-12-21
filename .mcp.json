@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "passenger": {
+      "command": "/home/baginbix/.local/opt/passenger/app/Passenger",
+      "args": ["--mcp-attach"]
+    }
+  }
+}

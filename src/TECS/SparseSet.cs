@@ -1,7 +1,6 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Text;
 using TECS.Result;
 
 namespace TECS
@@ -62,7 +61,7 @@ namespace TECS
                 sparse[pageIndex] = page;
             }
             int existingPage = page[pageOffset];
-            if (existingPage!= -1)
+            if (existingPage != -1)
             {
                 if (!isTag)
                 {
@@ -85,17 +84,17 @@ namespace TECS
         public void Remove(Entity entity)
         {
             int pageIndex = entity.Id >> PAGE_SHIFT;
-            if((uint)pageIndex >= (uint)sparse.Length) return;
+            if ((uint)pageIndex >= (uint)sparse.Length) return;
 
             var page = sparse[pageIndex];
-            if(page is null) return;
+            if (page is null) return;
 
             int pageOffset = entity.Id & PAGE_MASK;
             int denseId = page[pageOffset];
-            if(denseId == -1) return;
-            
+            if (denseId == -1) return;
+
             int lastIndex = denseEntities.Count - 1;
-            if(denseId != lastIndex)
+            if (denseId != lastIndex)
             {
                 Entity lastEntity = denseEntities[lastIndex];
                 denseEntities[denseId] = lastEntity;

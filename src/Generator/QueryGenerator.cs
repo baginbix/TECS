@@ -26,6 +26,31 @@ public class QueryGenerator : IIncrementalGenerator
         EquatableArray<QueryField> Optionals
     );
 
+
+
+    private record QueryParseResult(
+        QueryModel? Model,
+        EquatableArray<DiagnosticInfo> Diagnostics
+    );
+
+    private static DiagnosticInfo CreateDiagnostic(
+        DiagnosticDescriptor descriptor,
+        Location location,
+        params string[] messageArgs
+    )
+    {
+        var lineSpan = location.GetLineSpan();
+        return new DiagnosticInfo(
+            descriptor,
+            lineSpan.Path ?? string.Empty,
+            location.SourceSpan,
+            lineSpan.Span,
+            new(messageArgs.ToImmutableArray())
+        );
+    }
+
+
+
     // --- Initialization ---
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
@@ -82,7 +107,6 @@ public class QueryGenerator : IIncrementalGenerator
         context.AddSource($"{hintPrefix}{model.StructName}Extensions.g.cs", source);
     }
 
-    // --- Phase 1: Parsing ---
     private static QueryModel? ParseQueryModel(GeneratorSyntaxContext ctx)
     {
 
@@ -128,12 +152,28 @@ public class QueryGenerator : IIncrementalGenerator
 
         if (!isQuery)
             return null;
-
+        /*
+        "TECS001"	"TECS101"	QueryMustBeRefStruct
+        "TECS002"	"TECS102"	GenericQueryNotSupported
+        "TECS003"	"TECS103"	QueryHasNoRequiredComponents
+        "TECS004"	"TECS104"	MixedSpanAndNonSpan
+        "TECS005"	"TECS105"	InvalidSpanQueryMember
+        "TECS006"	"TECS106"	DuplicateComponentType
+        "TECS007"	"TECS107"	UnmatchedChangedFilter
+        "TECS008"	"TECS108"	ConflictingWithWithout
+        */
         string entityFieldName = null;
         var fields = new List<QueryField>();
         var optional = new List<QueryField>();
         bool optionalMut = false;
         bool hasAnySpan = false;
+        bool hasError = false;
+        List<DiagnosticInfo> diagnostics = new();
+
+        if (!IsRefStruct(structDecl))
+        {
+            diagnostics.Add(CreateDiagnostic(TECSDiagnostics.QueryMustBeRefStruct, structDecl.GetLocation(), structName));
+        }
 
         foreach (var f in structDecl.Members.OfType<FieldDeclarationSyntax>())
         {
@@ -144,6 +184,7 @@ public class QueryGenerator : IIncrementalGenerator
             bool fieldIsReadonlySpan = false;
             bool fieldIsOptional = false;
             bool fieldIsOptionalMut = false;
+
             // Unwrap Span<T> to extract 'T' (e.g. Position) for SparseSet lookups
             if (typeSyntax is GenericNameSyntax genericType)
             {
@@ -212,9 +253,11 @@ public class QueryGenerator : IIncrementalGenerator
                 );
             }
         }
-
         if (fields.Count == 0)
-            return null;
+        {
+            hasError = true;
+
+        }
 
         // Reject mixed Span/non-Span structs and multi-component or filtered Span queries
         if (hasAnySpan && (!isSpan
