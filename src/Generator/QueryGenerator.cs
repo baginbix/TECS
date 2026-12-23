@@ -1,5 +1,4 @@
-﻿
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using System.Text;
@@ -97,20 +96,30 @@ public class QueryGenerator : IIncrementalGenerator
     // --- Main Execution ---
     private static void Execute(
         SourceProductionContext context,
-        QueryModel model
+        QueryParseResult result
     )
     {
-        string source = GenerateSourceCode(model);
-        string hintPrefix = string.IsNullOrEmpty(model.NamespaceName)
+        foreach (var diag in result.Diagnostics)
+        {
+            context.ReportDiagnostic(diag.ToDiagnostic());
+        }
+
+        if (result.Model is null)
+        {
+            return;
+        }
+        string source = GenerateSourceCode(result.Model);
+        string hintPrefix = string.IsNullOrEmpty(result.Model.NamespaceName)
             ? ""
-            : $"{model.NamespaceName}.";
-        context.AddSource($"{hintPrefix}{model.StructName}Extensions.g.cs", source);
+            : $"{result.Model.NamespaceName}.";
+        context.AddSource($"{hintPrefix}{result.Model.StructName}Extensions.g.cs", source);
     }
 
-    private static QueryModel? ParseQueryModel(GeneratorSyntaxContext ctx)
+    private static QueryParseResult ParseQueryModel(GeneratorSyntaxContext ctx)
     {
 
         var structDecl = (StructDeclarationSyntax)ctx.Node;
+        string structName = structDecl.Identifier.Text;
         if (structDecl.TypeParameterList != null)
             return null;
         var symbol = ctx.SemanticModel.GetDeclaredSymbol(structDecl) as INamedTypeSymbol;
@@ -120,9 +129,9 @@ public class QueryGenerator : IIncrementalGenerator
 
         string Namespace = GetNamespace(symbol);
 
-        var withTypes = new List<string>();
-        var withoutTypes = new List<string>();
-        var changedTypes = new List<string>();
+        var withTypes = new List<(string Type, Location Location)>();
+        var withoutTypes = new List<(string Type, Location loc)>();
+        var changedTypes = new List<(string Type, Location loc)>();
         bool isQuery = false;
         bool isSpan = true;
 
@@ -139,13 +148,14 @@ public class QueryGenerator : IIncrementalGenerator
                 {
                     string attrName = genericName.Identifier.Text;
                     string typeArg = genericName.TypeArgumentList.Arguments[0].ToString();
+                    Location loc = attr.GetLocation();
 
                     if (attrName == "With")
-                        withTypes.Add(typeArg);
+                        withTypes.Add((typeArg, loc));
                     else if (attrName == "Without")
-                        withoutTypes.Add(typeArg);
+                        withoutTypes.Add((typeArg, loc));
                     else if (attrName == "Changed")
-                        changedTypes.Add(typeArg);
+                        changedTypes.Add((typeArg, loc));
                 }
             }
         }
@@ -162,18 +172,38 @@ public class QueryGenerator : IIncrementalGenerator
         "TECS007"	"TECS107"	UnmatchedChangedFilter
         "TECS008"	"TECS108"	ConflictingWithWithout
         */
-        string entityFieldName = null;
-        var fields = new List<QueryField>();
-        var optional = new List<QueryField>();
-        bool optionalMut = false;
-        bool hasAnySpan = false;
+
         bool hasError = false;
         List<DiagnosticInfo> diagnostics = new();
 
         if (!IsRefStruct(structDecl))
         {
             diagnostics.Add(CreateDiagnostic(TECSDiagnostics.QueryMustBeRefStruct, structDecl.GetLocation(), structName));
+            hasError = true;
         }
+
+
+        if (structDecl.TypeParameterList != null)
+        {
+            diagnostics.Add(CreateDiagnostic(TECSDiagnostics.GenericQueryNotSupported, structDecl.GetLocation(), structName));
+            hasError = true;
+        }
+
+        // Return early to avoid noisy cascading diagnostics
+        if (hasError)
+        {
+            return new QueryParseResult(null, new EquatableArray<DiagnosticInfo>(diagnostics.ToImmutableArray()));
+        }
+
+        string entityFieldName = "";
+        Location? entityFieldLocation = null;
+        var fields = new List<QueryField>();
+        var optional = new List<QueryField>();
+        var optionalLocations = new List<(string type, Location location)>();
+        var nonSpanLocations = new List<Location>();
+        var seenComponentTypes = new HashSet<string>();
+        bool optionalMut = false;
+        bool hasAnySpan = false;
 
         foreach (var f in structDecl.Members.OfType<FieldDeclarationSyntax>())
         {
@@ -186,7 +216,7 @@ public class QueryGenerator : IIncrementalGenerator
             bool fieldIsOptionalMut = false;
 
             // Unwrap Span<T> to extract 'T' (e.g. Position) for SparseSet lookups
-            if (typeSyntax is GenericNameSyntax genericType)
+            if (typeSyntax is GenericNameSyntax genericType && genericType.TypeArgumentList.Arguments.Count == 1)
             {
                 if (genericType.Identifier.Text == "Span")
                 {
@@ -219,68 +249,224 @@ public class QueryGenerator : IIncrementalGenerator
                 cleanType = refType.Type.ToString();
             }
 
-            string fieldName = f.Declaration.Variables.First().Identifier.Text;
+
             bool isRef = typeSyntax is RefTypeSyntax;
             bool isReadonly = fieldIsReadonlySpan || (!isRef && !fieldIsSpan) || IsReadonly(f);
 
-            if (cleanType == "Entity")
+            // Catch lines with more than 1 variable declared
+            // ref struct TestQuery{
+            //      ref Position a, b; <- catch b and return diagnostic      
+            // }
+            foreach (var variable in f.Declaration.Variables)
             {
-                entityFieldName = fieldName;
-            }
-            else if (fieldIsOptional)
-            {
-                optional.Add(
-                    new QueryField(
-                        Type: cleanType,
-                        Name: fieldName,
-                        IsRef: fieldIsOptionalMut,
-                        IsReadonly: false
-                    )
-                );
-            }
-            else
-            {
-                if (!fieldIsSpan)
-                    isSpan = false;
+                string fieldName = variable.Identifier.Text;
+                Location loc = variable.GetLocation();
+                if (cleanType == "Entity")
+                {
+                    if (entityFieldName is not null)
+                    {
+                        diagnostics.Add(CreateDiagnostic(
+                            TECSDiagnostics.DuplicateComponentType,
+                            loc,
+                            structName,
+                            "Entity"
+                        ));
+                        hasError = true;
+                    }
+                    else
+                    {
+                        entityFieldName = fieldName;
+                        entityFieldLocation = loc;
+                    }
+                }
+                else if (fieldIsOptional)
+                {
+                    if (!seenComponentTypes.Add(cleanType))
+                    {
+                        diagnostics.Add(CreateDiagnostic(
+                            TECSDiagnostics.DuplicateComponentType,
+                            loc,
+                            structName,
+                            cleanType
+                        ));
+                        hasError = true;
+                    }
+                    optional.Add(
+                        new QueryField(
+                            Type: cleanType,
+                            Name: fieldName,
+                            IsRef: fieldIsOptionalMut,
+                            IsReadonly: false
+                        )
+                    );
+                    optionalLocations.Add((cleanType, loc));
+                }
+                else
+                {
+                    if (!seenComponentTypes.Add(cleanType))
+                    {
+                        diagnostics.Add(CreateDiagnostic(
+                            TECSDiagnostics.DuplicateComponentType,
+                            loc,
+                            structName,
+                            cleanType
+                        ));
+                        hasError = true;
+                    }
+                    if (!fieldIsSpan)
+                    {
+                        isSpan = false;
+                        nonSpanLocations.Add(loc);
+                    }
 
-                fields.Add(
-                    new QueryField(
-                        Type: cleanType, // Stores "Position" instead of "Span<Position>"
-                        Name: fieldName,
-                        IsRef: isRef,
-                        IsReadonly: isReadonly
-                    )
-                );
+                    fields.Add(
+                        new QueryField(
+                            Type: cleanType, // Stores "Position" instead of "Span<Position>"
+                            Name: fieldName,
+                            IsRef: isRef,
+                            IsReadonly: isReadonly
+                        )
+                    );
+                }
             }
+
         }
         if (fields.Count == 0)
         {
+            diagnostics.Add(CreateDiagnostic(
+                TECSDiagnostics.QueryHasNoRequiredComponents,
+                structDecl.Identifier.GetLocation(),
+                structName
+            ));
             hasError = true;
 
         }
 
         // Reject mixed Span/non-Span structs and multi-component or filtered Span queries
-        if (hasAnySpan && (!isSpan
-            || withTypes.Count > 0
-            || withoutTypes.Count > 0
-            || changedTypes.Count > 0
-            || optional.Count > 0
-            || !string.IsNullOrEmpty(entityFieldName)))
+        if (hasAnySpan)
         {
-            return null;
+            if (!isSpan)
+            {
+                foreach (var loc in nonSpanLocations)
+                {
+                    diagnostics.Add(CreateDiagnostic(
+                        TECSDiagnostics.MixedSpanAndNonSpan,
+                        loc,
+                        structName
+                    ));
+                }
+                hasError = true;
+            }
+
+            foreach (var w in withTypes)
+            {
+                diagnostics.Add(CreateDiagnostic(
+                    TECSDiagnostics.InvalidSpanQueryMember,
+                    w.Location,
+                    structName,
+                    $"[With<{w.Type}>]"
+                ));
+                hasError = true;
+            }
+
+            foreach (var w in withoutTypes)
+            {
+                diagnostics.Add(CreateDiagnostic(
+                    TECSDiagnostics.InvalidSpanQueryMember,
+                    w.loc,
+                    structName,
+                    $"[Without<{w.Type}>]"
+                ));
+                hasError = true;
+            }
+
+            foreach (var w in changedTypes)
+            {
+                diagnostics.Add(CreateDiagnostic(
+                    TECSDiagnostics.InvalidSpanQueryMember,
+                    w.loc,
+                    structName,
+                    $"[Changed<{w.Type}>]"
+                ));
+                hasError = true;
+            }
+            foreach (var opt in optionalLocations)
+            {
+                diagnostics.Add(CreateDiagnostic(
+                    TECSDiagnostics.InvalidSpanQueryMember,
+                    opt.location,
+                    structName,
+                    $"an optional field for '{opt.type}'"
+                ));
+                hasError = true;
+            }
+            if (entityFieldLocation is not null)
+            {
+                diagnostics.Add(CreateDiagnostic(
+                    TECSDiagnostics.InvalidSpanQueryMember,
+                    entityFieldLocation,
+                    structName,
+                    "an 'Entity' field"
+                ));
+                hasError = true;
+            }
+
+        }
+        else
+        {
+            if (changedTypes.Count > 0)
+            {
+                var requiredType = new HashSet<string>(fields.Select(f => f.Type));
+                foreach (var c in changedTypes)
+                {
+                    if (!requiredType.Contains(c.Type))
+                    {
+                        diagnostics.Add(CreateDiagnostic(
+                            TECSDiagnostics.UnmatchedChangedFilter,
+                            c.loc,
+                            structName,
+                            c.Type
+                        ));
+                    }
+                }
+            }
+
+            if (withTypes.Count > 0 && withoutTypes.Count > 0)
+            {
+                var withSet = new HashSet<string>(withTypes.Select(w => w.Type));
+                foreach (var wo in withoutTypes)
+                {
+                    if (withSet.Contains(wo.Type))
+                    {
+                        diagnostics.Add(CreateDiagnostic(
+                            TECSDiagnostics.ConflictingWithWithout,
+                            wo.loc,
+                            structName,
+                            wo.Type
+                        ));
+                    }
+                }
+            }
         }
 
-        return new QueryModel(
+        if (hasError)
+        {
+            return new QueryParseResult(null, new(diagnostics.ToImmutableArray()));
+        }
+
+        var model = new QueryModel(
             isSpan,
             structDecl.Identifier.Text,
             Namespace,
             entityFieldName,
             new(fields.ToImmutableArray()),
-            new(withTypes.ToImmutableArray()),
-            new(withoutTypes.ToImmutableArray()),
-            new(changedTypes.ToImmutableArray()),
+            new(withTypes.Select(w => w.Type).ToImmutableArray()),
+            new(withoutTypes.Select(wo => wo.Type).ToImmutableArray()),
+            new(changedTypes.Select(c => c.Type).ToImmutableArray()),
             new(optional.ToImmutableArray())
         );
+
+        return new(model, new(diagnostics.ToImmutableArray()));
     }
 
     // --- Phase 2: Generation ---
