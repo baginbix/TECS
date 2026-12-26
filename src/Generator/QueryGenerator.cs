@@ -195,7 +195,7 @@ public class QueryGenerator : IIncrementalGenerator
             return new QueryParseResult(null, new EquatableArray<DiagnosticInfo>(diagnostics.ToImmutableArray()));
         }
 
-        string entityFieldName = "";
+        string entityFieldName = null;
         Location? entityFieldLocation = null;
         var fields = new List<QueryField>();
         var optional = new List<QueryField>();
