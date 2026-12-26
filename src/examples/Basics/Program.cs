@@ -2,7 +2,6 @@
 using TECS.Commands;
 using TECS.Query;
 using TECS.Scheduler.Labels;
-using TECS.Systems;
 
 Console.WriteLine("Initializing TECS...");
 

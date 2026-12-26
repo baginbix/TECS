@@ -8,26 +8,25 @@
         <RootNamespace>TECS</RootNamespace>
         <Authors>baginbix</Authors>
         <Description>A high-performance Sparse-Set ECS for .NET</Description>
-        
+        <Version>0.1.0</Version>
+
         <Nullable>enable</Nullable>
         <ImplicitUsings>enable</ImplicitUsings>
         <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-
-        <!-- MOVED HERE: These must be in a PropertyGroup -->
-        <EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>
-        <CompilerGeneratedFilesOutputPath>GeneratedOutputs</CompilerGeneratedFilesOutputPath>
+        <DebugType>embedded</DebugType>
     </PropertyGroup>
 
     <ItemGroup>
-        <Compile Remove="GeneratedOutputs\**" />
-    </ItemGroup>
+        <!-- Ensures Generator builds before TECS packs, without exposing it as a NuGet dependency -->
+        <ProjectReference Include="..\Generator\Generator.csproj"
+                          ReferenceOutputAssembly="false"
+                          PrivateAssets="all" />
 
-    <ItemGroup>
-        <ProjectReference Include="..\Generator\Generator.csproj" 
-                        OutputItemType="Analyzer" 
-                        ReferenceOutputAssembly="false" 
-                        Pack="true"
-                        PackagePath="analyzers/dotnet/cs"/>
+        <!-- Embeds the source generator inside the TECS .nupkg -->
+        <None Include="..\Generator\bin\$(Configuration)\netstandard2.0\TECS.Generator.dll"
+              Pack="true"
+              PackagePath="analyzers/dotnet/cs"
+              Visible="false" />
     </ItemGroup>
 
     <ItemGroup>

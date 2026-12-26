@@ -1,8 +1,3 @@
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Threading.Tasks;
-using TECS.Commands;
 using TECS.Executors;
 using TECS.Systems;
 
@@ -54,8 +49,6 @@ namespace TECS.Scheduler
                 {
                     SystemNode previous = nodes[j];
 
-                    //TODO: Since I reworked how Queries and Systems are created and added
-                    // I need to add back Read/Write for my systems
                     if (HasDependency(current.System.System, previous.System.System))
                     {
                         current.InitialDependencyCount++;
