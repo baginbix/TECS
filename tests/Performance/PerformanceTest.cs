@@ -1,11 +1,9 @@
-﻿using System;
-using System.Numerics;
+﻿using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using BenchmarkDotNet.Attributes;
 using TECS;
 using TECS.Commands;
-using TECS.Entities; // Remove if Entity lives directly in TECS
 using TECS.Query; // Ensure your Query namespace is included
 using TECS.Scheduler.Labels;
 
@@ -86,7 +84,47 @@ public static class BenchmarkSystems
             item.p.Y += 1;
         }
     }
+
+    [System]
+    public static void Setup(CommandBuffer cmd)
+    {
+        for (int i = 0; i < 100_000; i++)
+        {
+            var e = cmd.SpawnEntity()
+                .With(new Position { X = 0, Y = 0 })
+                .With(new Velocity { Dx = 1f, Dy = 1f })
+                .With(
+                    new Component3
+                    {
+                        Value1 = 1f,
+                        Value2 = 1f,
+                        Value3 = 1f,
+                    }
+                );
+
+            if (i % 2 == 0) // 50% of entities
+            {
+                cmd.InsertComponent(e, new IsPlayer());
+            }
+
+            if (i % 4 == 0) // 25% of entities
+            {
+                cmd.InsertComponent(e, new IsFrozen());
+            }
+        }
+    }
 }
+
+/// <summary>
+/// Guest 3762 - 
+/// Goblin 1739 - 
+/// Grinner 5592 -
+/// Spindle 6413 -
+/// LUmbar 1347
+/// Puddle 3973
+/// 
+/// 9218
+/// </summary>
 
 // This attribute tells BDN to track every single byte allocated
 [MemoryDiagnoser]
@@ -141,6 +179,7 @@ public class EcsBenchmarks
         cmd.Flush(ecs);
 
         // Register the benchmark system
+        app.AddSystem<Startup>(BenchmarkSystems.Setup);
         app.AddSystem<Update>(BenchmarkSystems.ProcessOneComponent);
 
         // Pre-warm dedicated ECS + CommandBuffer pools to EntityCount capacity
@@ -162,6 +201,8 @@ public class EcsBenchmarks
             _warmCmd.DestroyEntity(_warmEntities[i]);
         }
         _warmCmd.Flush(_warmEcs);
+        // Run setup
+        app.Run();
     }
 
     // --- Entity Insertion & Allocation Benchmarks ---
@@ -236,14 +277,17 @@ public class EcsBenchmarks
     public void IterateSystemOneComponent()
     {
         // Benchmarks the entire App system runner pipeline!
-        //app.Run();
+        app.Run();
+        /*
         var query = new Query<Query1>(ecs, 0);
         foreach (var item in query)
         {
             item.p.X += 1;
             item.p.Y += 1;
         }
+        */
     }
+
 
     [Benchmark]
     public void IterateOneComponent()

@@ -176,6 +176,12 @@ namespace TECS
             return denseEntities;
         }
 
+        public void SetAllTick(Tick tick)
+        {
+            var s = CollectionsMarshal.AsSpan(ticks);
+            s.Fill(tick);
+        }
+
         public Span<Tick> GetLastTicks() => CollectionsMarshal.AsSpan(ticks);
 
         public int[][] GetSparseSet() => sparse;

@@ -1,8 +1,4 @@
-using TECS.Commands;
-using TECS.Executors;
 using TECS.Resources;
-using TECS.Scheduler.Labels;
-using TECS.Systems;
 
 namespace TECS.Scheduler
 {
@@ -18,14 +14,14 @@ namespace TECS.Scheduler
         {
             var order = ecs.GetResource<MainScheduleOrder>().GetResource();
             var registry = ecs.GetResource<Schedulers>().GetResource();
-            if(_cachedVersion != order.Version || registry.Version != _cachedRegistryVesion)
+            if (_cachedVersion != order.Version || registry.Version != _cachedRegistryVesion)
             {
-                RebuildCache(registry.schedulers, order);
+                RebuildCache(registry, order);
             }
 
             if (!_initialized)
             {
-                for(int i = 0; i < _startupPhases.Length; i++)
+                for (int i = 0; i < _startupPhases.Length; i++)
                 {
                     _startupPhases[i].Run(ecs);
                 }
@@ -33,23 +29,24 @@ namespace TECS.Scheduler
                 _initialized = true;
             }
 
-            for(int i = 0; i < _framePhases.Length; i++)
+            for (int i = 0; i < _framePhases.Length; i++)
             {
                 _framePhases[i].Run(ecs);
             }
         }
 
-        private void RebuildCache(Dictionary<Type, IScheduler> registry , MainScheduleOrder order)
+        private void RebuildCache(Schedulers registry, MainScheduleOrder order)
         {
-            _startupPhases = Resolve(order.StartupOrder, registry);
-            _framePhases = Resolve(order.FrameOrder, registry);
+            _startupPhases = Resolve(order.StartupOrder, registry.schedulers);
+            _framePhases = Resolve(order.FrameOrder, registry.schedulers);
             _cachedVersion = order.Version;
+            _cachedRegistryVesion = registry.Version;
         }
 
         private static IScheduler[] Resolve(IReadOnlyList<Type> labels, Dictionary<Type, IScheduler> registry)
         {
             var result = new IScheduler[labels.Count];
-            for(int i = 0; i < labels.Count; i++)
+            for (int i = 0; i < labels.Count; i++)
             {
                 result[i] = registry[labels[i]];
             }

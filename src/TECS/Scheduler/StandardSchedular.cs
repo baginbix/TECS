@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using TECS.Executors;
 using TECS.Systems;
 
@@ -13,6 +14,7 @@ namespace TECS.Scheduler
         public StandardScheduler()
         {
             _executor = new MultiThreadExecutor(Environment.ProcessorCount);
+            //_executor = new SingleThreadExecutor();
         }
 
         public void SetExecutor(IExecutor executor) => _executor = executor;
@@ -35,6 +37,7 @@ namespace TECS.Scheduler
 
         private List<SystemNode> BuildGraph(List<SystemItem> systems)
         {
+            Debug.Print("Rebuilding DAG...");
             var nodes = new List<SystemNode>();
             foreach (var sys in systems)
             {
